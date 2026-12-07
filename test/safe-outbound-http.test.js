@@ -315,3 +315,83 @@ test("the owner's stream test plays the local test sender of the contract suite 
   assert.equal(result.format, "mp3");
   assert.equal(result.icyName, "OmniFM Test Stream");
 });
+
+// ---- #573: a hanging name server ----
+
+test("a hanging DNS lookup ends after the DNS time limit and is not tried again", async () => {
+  let lookupCalls = 0;
+  const startedAt = Date.now();
+  const result = await validateOutboundUrlWithDns("https://hanging-dns.example/live", {
+    retryCount: 3,
+    retryDelayMs: 0,
+    dnsTimeoutMs: 50,
+    lookupFn: () => {
+      lookupCalls += 1;
+      return new Promise(() => {});
+    },
+  });
+
+  assert.deepEqual(result, { ok: false, error: "Host konnte nicht aufgelöst werden." });
+  assert.equal(lookupCalls, 1, "a timed-out lookup still holds its thread; no second one");
+  assert.ok(Date.now() - startedAt < 2_000, "the caller is not held by the hanging lookup");
+});
+
+test("an abort during the DNS lookup ends safeFetch at once, without a retry or a request", async () => {
+  let lookupCalls = 0;
+  let requestCalls = 0;
+  const controller = new AbortController();
+  const pending = safeFetch("https://hanging-dns.example/live", {
+    signal: controller.signal,
+    retryCount: 3,
+    retryDelayMs: 0,
+    dnsTimeoutMs: 60_000,
+    lookupFn: () => {
+      lookupCalls += 1;
+      return new Promise(() => {});
+    },
+    requestImpl: async () => {
+      requestCalls += 1;
+      return createIncomingResponse(200);
+    },
+  });
+  setTimeout(() => controller.abort(), 20);
+
+  await assert.rejects(pending, (error) => error?.name === "AbortError");
+  assert.equal(lookupCalls, 1);
+  assert.equal(requestCalls, 0);
+});
+
+test("an aborted signal is not resolved at all, and a retryable DNS error still gets its retry", async () => {
+  let lookupCalls = 0;
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(
+    safeFetch("https://radio.example/live", {
+      signal: controller.signal,
+      lookupFn: async () => {
+        lookupCalls += 1;
+        return [{ address: "1.1.1.1", family: 4 }];
+      },
+      requestImpl: async () => createIncomingResponse(200),
+    }),
+    (error) => error?.name === "AbortError",
+  );
+  assert.equal(lookupCalls, 0);
+
+  let flakyCalls = 0;
+  const result = await validateOutboundUrlWithDns("https://radio.example/live", {
+    retryCount: 2,
+    retryDelayMs: 0,
+    lookupFn: async () => {
+      flakyCalls += 1;
+      if (flakyCalls === 1) {
+        const error = new Error("temporary failure in name resolution");
+        error.code = "EAI_AGAIN";
+        throw error;
+      }
+      return [{ address: "1.1.1.1", family: 4 }];
+    },
+  });
+  assert.equal(result.ok, true);
+  assert.equal(flakyCalls, 2);
+});
