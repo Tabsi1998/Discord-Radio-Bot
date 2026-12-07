@@ -134,6 +134,7 @@ ACCEPTED_LICENCE_EXCEPTIONS = {
     "caniuse-lite": ("CC-BY-4.0", "dev only: browser data for browserslist in ESLint and Babel, never shipped"),
     "lightningcss": ("MPL-2.0", "frontend build tool under vite, used unmodified, not in the bundle"),
     "lightningcss-*": ("MPL-2.0", "the platform binaries of lightningcss, same reason"),
+    "tar": ("UNLICENSED", "our own vendor/node-pre-gyp-tar (#618): tar 8 (BlueOak-1.0.0) for the Opus installer"),
 }
 
 
@@ -2084,11 +2085,15 @@ def voice_codec_linux(context: Context) -> str:
 
     GitHub ran the codec check on Ubuntu and Windows; the Windows run is the
     node/voice-codec step. This one installs the lockfile in a Linux container
-    from a copy of package.json and package-lock.json, so the Windows
+    from a copy of package.json, package-lock.json and the vendor/ package
+    the Opus installer's tar comes from (#618), so the Windows
     node_modules stay untouched. npm's cache lives in a named volume.
     """
     binary = docker(context)
-    script = ("set -e; mkdir -p /app/scripts; cp /src/package.json /src/package-lock.json /app/;"
+    script = ("set -e; mkdir -p /app/scripts /app/vendor/node-pre-gyp-tar;"
+              " cp /src/package.json /src/package-lock.json /app/;"
+              " cp /src/vendor/node-pre-gyp-tar/package.json /src/vendor/node-pre-gyp-tar/index.js"
+              " /app/vendor/node-pre-gyp-tar/;"
               " cp /src/scripts/check-voice-codec.mjs /app/scripts/; cd /app;"
               " npm ci --no-audit --no-fund --loglevel=error; node scripts/check-voice-codec.mjs")
     completed = context.run(binary, "run", "--rm", "-v", f"{ROOT}:/src:ro", "-v", "omnifm-local-check-npm:/root/.npm",

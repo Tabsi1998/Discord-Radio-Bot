@@ -44,11 +44,13 @@
     "ipaddr.js": "^2.5.0",
     "mongodb": "^7.10.0",
     "nodemailer": "^10.6.3",
-    "sodium-native": "^5.2.2"
+    "sodium-native": "^5.2.2",
+    "tar": "file:./vendor/node-pre-gyp-tar"
   },
   "overrides": {
     "@discordjs/node-pre-gyp": {
-      "tar": "7.5.24"
+      "tar": "$tar",
+      "glob": "^14.0.8"
     },
     "minimatch@^10": "^11.0.1",
     "lighthouse": {
