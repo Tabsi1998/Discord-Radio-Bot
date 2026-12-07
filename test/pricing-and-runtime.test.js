@@ -5666,7 +5666,9 @@ test("workers status payload paginates and exposes page controls", async () => {
   assert.match(String(firstButtons[2]?.custom_id || ""), /^omnifm:workers:page:/);
 });
 
-test("presence shows dynamic commander and worker activity with listener totals", () => {
+test("presence shows dynamic commander and worker activity with listener totals", (t) => {
+  // A date outside every season (#426), or Advent and Christmas change the result.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-06-15T12:00:00Z") });
   const commanderRuntime = {
     role: "commander",
     config: { index: 1, name: "OmniFM DJ" },
@@ -5696,7 +5698,9 @@ test("presence shows dynamic commander and worker activity with listener totals"
   assert.doesNotMatch(String(workerPresence?.name || ""), /OmniFM 7|House Beats/);
 });
 
-test("presence keeps workers live when Discord still sees voice playback but the local handle is stale", () => {
+test("presence keeps workers live when Discord still sees voice playback but the local handle is stale", (t) => {
+  // A date outside every season (#426), or Advent and Christmas change the result.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-06-15T12:00:00Z") });
   const workerRuntime = {
     role: "worker",
     config: { index: 5, name: "OmniFM 5" },
@@ -5737,7 +5741,9 @@ test("presence keeps workers live when Discord still sees voice playback but the
   assert.match(String(workerPresence?.name || ""), /^1 server live \| 6 listeners$/);
 });
 
-test("presence keeps commander and worker idle copy clean with /play and website", () => {
+test("presence keeps commander and worker idle copy clean with /play and website", (t) => {
+  // A date outside every season (#426), or Advent and Christmas change the result.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-06-15T12:00:00Z") });
   const commanderRuntime = {
     role: "commander",
     config: { index: 1, name: "OmniFM DJ" },

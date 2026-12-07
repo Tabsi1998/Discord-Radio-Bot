@@ -47,7 +47,9 @@ test("the panel follows the design; Pause and Stop stay, no empty row", () => {
   assert.match(JSON.stringify(full), /Zuletzt/);
 });
 
-test("preview and real panel come from the same builder: the same JSON", async () => {
+test("preview and real panel come from the same builder: the same JSON", async (t) => {
+  // A date outside every season (#426), or Advent and Christmas change the result.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-06-15T12:00:00Z") });
   const chosen = { ...MINIMAL, buttons: { ...MINIMAL.buttons, share: true, volume: true } };
   const sent = [];
   const handler = createDashboardPanelDesignRouteHandler({

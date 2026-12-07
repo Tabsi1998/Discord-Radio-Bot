@@ -152,6 +152,9 @@ function createRuntime() {
   runtime.guildState = new Map();
   runtime.resolveGuildLanguage = () => "de";
   runtime.getApplicationId = () => "app-worker-1";
+  // No season look (#426): in Advent and at Christmas its colour replaces the
+  // station's, and this test is about the station, not the calendar.
+  runtime.getGuildSeason = () => null;
   return runtime;
 }
 

@@ -108,7 +108,9 @@ function buildWorker({ settings = {}, meta = {} } = {}) {
   return { runtime, state, puts };
 }
 
-test("the bot sets the server's template with the song on air and follows a new song", async () => {
+test("the bot sets the server's template with the song on air and follows a new song", async (t) => {
+  // A date outside every season (#426), or Advent and Christmas change the result.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-06-15T12:00:00Z") });
   const { runtime, state, puts } = buildWorker({
     settings: { voiceStatusTemplate: "{emoji} {station}[ · {artist} - {title}][ · {listeners} hören]" },
     meta: { artist: "Energy 52", title: "Cafe del Mar" },
@@ -124,7 +126,9 @@ test("the bot sets the server's template with the song on air and follows a new 
   assert.equal(puts.at(-1), "🌙 Groove Salad · Bent - Magic Love · 4 hören");
 });
 
-test("without a template of its own the server keeps today's text", async () => {
+test("without a template of its own the server keeps today's text", async (t) => {
+  // A date outside every season (#426), or Advent and Christmas change the result.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-06-15T12:00:00Z") });
   const { runtime, puts } = buildWorker({ meta: { artist: "Energy 52", title: "Cafe del Mar" } });
   await runtime.syncVoiceChannelStatus("guild-1", "Groove Salad");
   assert.deepEqual(puts, [BotRuntime.prototype.renderVoiceStatusText.call(runtime, "Groove Salad")]);
