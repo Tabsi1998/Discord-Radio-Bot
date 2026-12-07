@@ -194,6 +194,11 @@ export function privacyNotice(raw, env = process.env) {
       songHistoryMaxPerGuild: parseIntLike(systemSetting(raw, "songHistory", "maxPerGuild", "SONG_HISTORY_MAX_PER_GUILD", 100, env), 100),
       listeningStatsEnabled: true,
       scheduledEventsEnabled: true,
+      // The rules of scripts/rotate-backups.mjs, which reads the same settings (#525).
+      backupDailyDays: parseIntLike(env.OMNIFM_BACKUP_KEEP_DAILY, 14),
+      backupWeeklyWeeks: parseIntLike(env.OMNIFM_BACKUP_KEEP_WEEKLY, 8),
+      backupMonthlyMonths: parseIntLike(env.OMNIFM_BACKUP_KEEP_MONTHLY, 6),
+      updateBackupMaxDays: parseIntLike(env.OMNIFM_UPDATE_BACKUP_MAX_DAYS, 90),
     },
     missingCoreFields,
     isConfigured: missingCoreFields.length === 0,
