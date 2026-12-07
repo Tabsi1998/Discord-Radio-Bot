@@ -8,6 +8,10 @@ import path from "node:path";
 // must look like the server's answers, or the preview shows something the
 // real dashboard never would: each plan's rights and numbers, the stations,
 // the settings, the events and the panel designer's preview.
+// The preview computes times in Vienna (DEMO_TIME_ZONE), the server in the
+// process time zone. Compare them in the same zone, or the weekly recap is an
+// hour off on a UTC runner.
+process.env.TZ = "Europe/Vienna";
 process.env.OMNIFM_RUNTIME_DATA_DIR ||= fs.mkdtempSync(path.join(os.tmpdir(), "omnifm-dashboard-demo-"));
 
 const demo = await import("../frontend/src/lib/dashboardDemo.js");

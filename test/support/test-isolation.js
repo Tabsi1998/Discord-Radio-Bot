@@ -20,7 +20,8 @@ export const RUNTIME_FOLDER = "runtime";
 
 /** The name a test file goes by: its file name without .test.js, or "" for anything else. */
 export function testFileName(file) {
-  const base = path.basename(String(file || ""));
+  // Both separators: a Windows path has to give the same name on Linux CI.
+  const base = String(file || "").split(/[\\/]/).pop();
   return TEST_FILE.test(base) ? base.replace(TEST_FILE, "") : "";
 }
 
