@@ -58,7 +58,7 @@ test("a start that sealed plain secrets and then fails opens them again and name
   assert.notEqual(result.code, 0);
   assert.equal(result.database, "encrypt-secrets\ndecrypt-secrets\n");
   assert.equal(result.stopped, "stopped\n");
-  assert.match(result.stderr, /git reset --hard ORIG_HEAD && \.\/start\.sh/);
+  assert.match(result.stderr, /git reflog/, "outside a Git checkout no commit can be named");
 });
 
 test("a failed start leaves secrets that were sealed before it as they are", async (t) => {
@@ -71,4 +71,109 @@ test("a start that succeeds keeps the secrets sealed", async (t) => {
   const result = await runStart(t, { sealOutput: "Geheimnisse verschlüsselt: 2.", ending: "trap - EXIT" });
   assert.equal(result.code, 0, result.stderr);
   assert.equal(result.database, "encrypt-secrets\n");
+});
+
+const GIT_ENV = {
+  GIT_AUTHOR_NAME: "OmniFM Test",
+  GIT_AUTHOR_EMAIL: "test@example.invalid",
+  GIT_COMMITTER_NAME: "OmniFM Test",
+  GIT_COMMITTER_EMAIL: "test@example.invalid",
+};
+
+async function git(cwd, ...args) {
+  const { stdout } = await execFile("git", ["-c", "init.defaultBranch=main", "-c", "core.autocrlf=false", ...args], {
+    cwd, env: { ...process.env, ...GIT_ENV },
+  });
+  return stdout.trim();
+}
+
+// v1 runs an update.sh like main's before #284: git pull, ./start.sh, and a
+// history line only after a start that worked. v2 brings the real update.sh
+// and a start.sh made of the real cleanup and sealing code that then fails.
+// scripts/database.mjs keeps the secrets' state in secrets.state.
+async function firstUpdateSetup(t) {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), "omnifm-first-update-"));
+  t.after(() => fs.rm(base, { recursive: true, force: true }));
+  const remote = path.join(base, "remote.git");
+  const server = path.join(base, "server");
+  const developer = path.join(base, "developer");
+  await git(base, "init", "--bare", "-q", remote);
+  await git(base, "clone", "-q", remote, server);
+  await fs.mkdir(path.join(server, "scripts"), { recursive: true });
+  await fs.writeFile(path.join(server, "update.sh"), [
+    "#!/usr/bin/env bash", "set -euo pipefail", "cd \"$(dirname \"$0\")\"",
+    "PRE_PULL_REV=\"$(git rev-parse HEAD)\"", "git pull --ff-only", "./start.sh",
+    "mkdir -p .update-backups",
+    "printf '%s %s %s\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" \"$PRE_PULL_REV\" \"$(git rev-parse HEAD)\" >> .update-backups/update-history.log",
+    ""].join("\n"), { mode: 0o755 });
+  await fs.writeFile(path.join(server, "start.sh"), "#!/usr/bin/env bash\necho started-v1 >> start.log\n", { mode: 0o755 });
+  await fs.writeFile(path.join(server, "scripts", "backup-runtime-data.sh"), "exit 0\n");
+  await fs.writeFile(path.join(server, "scripts", "backup-mongodb.sh"), "exit 0\n");
+  await fs.writeFile(path.join(server, "version.txt"), "v1\n");
+  await fs.writeFile(path.join(server, ".gitignore"), "backend/\n.update-backups/\nstart.log\nrun/\nlogs/\ndatabase.log\nsecrets.state\n");
+  await git(server, "add", "-A");
+  await git(server, "commit", "-q", "-m", "v1");
+  await git(server, "push", "-q", "origin", "HEAD:main");
+  await git(server, "branch", "-q", "--set-upstream-to=origin/main");
+  await fs.mkdir(path.join(server, "backend"), { recursive: true });
+  await fs.writeFile(path.join(server, "backend", ".env"), "MONGO_URL=\nDB_NAME=omnifm_test\n");
+  await fs.writeFile(path.join(server, "secrets.state"), "plain\n");
+
+  await git(base, "clone", "-q", remote, developer);
+  await fs.copyFile(path.join(repoRoot, "update.sh"), path.join(developer, "update.sh"));
+  await fs.writeFile(path.join(developer, "version.txt"), "v2\n");
+  await fs.writeFile(path.join(developer, "stop.sh"), "#!/usr/bin/env bash\necho stopped >> start.log\n", { mode: 0o755 });
+  await fs.writeFile(path.join(developer, "scripts", "database.mjs"), "// encrypt-secrets and decrypt-secrets stand in here\n"
+    + "import fs from \"node:fs\";\nconst [command] = process.argv.slice(2);\n"
+    + "fs.appendFileSync(\"database.log\", `${command}\\n`);\n"
+    + "const state = fs.readFileSync(\"secrets.state\", \"utf8\").trim();\n"
+    + "if (command === \"encrypt-secrets\" && state === \"plain\") { fs.writeFileSync(\"secrets.state\", \"sealed\\n\"); console.log(\"Geheimnisse verschlüsselt: 2.\"); }\n"
+    + "if (command === \"decrypt-secrets\") fs.writeFileSync(\"secrets.state\", \"plain\\n\");\n");
+  const { head, seal } = await startScript();
+  await fs.writeFile(path.join(developer, "start.sh"), ["#!/usr/bin/env bash", "set -euo pipefail",
+    "ROOT=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")\" && pwd)\"", "PUBLIC_BACKEND=node", head,
+    "DEPLOY_STARTED=1", seal, 'die "API antwortet nicht."', ""].join("\n"), { mode: 0o755 });
+  await git(developer, "add", "-A");
+  await git(developer, "commit", "-q", "-m", "v2");
+  await git(developer, "push", "-q", "origin", "HEAD:main");
+  return { server };
+}
+
+async function runUpdate(server, ...args) {
+  const env = { ...process.env, ...GIT_ENV, PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH || ""}` };
+  try {
+    const pending = execFile(bash, [path.join(server, "update.sh"), ...args], { cwd: server, env, timeout: 60_000 });
+    pending.child.stdin.end();
+    return { code: 0, ...(await pending) };
+  } catch (error) {
+    return { code: error.code, stdout: error.stdout, stderr: error.stderr };
+  }
+}
+
+test("two failed starts of the first update both name the code before it, and --rollback gets there", async (t) => {
+  const { server } = await firstUpdateSetup(t);
+  const v1 = await git(server, "rev-parse", "HEAD");
+  const state = () => fs.readFile(path.join(server, "secrets.state"), "utf8").then((text) => text.trim());
+
+  const first = await runUpdate(server);
+  assert.notEqual(first.code, 0, "the first start of v2 fails");
+  const v2 = await git(server, "rev-parse", "HEAD");
+  assert.notEqual(v2, v1);
+  assert.equal(await state(), "plain", "opened again for v1");
+  assert.match(first.stderr, new RegExp(`git reset --hard ${v1} && \\./start\\.sh`));
+
+  // The retry runs the new update.sh; its git pull moves ORIG_HEAD onto v2.
+  const second = await runUpdate(server);
+  assert.notEqual(second.code, 0, "the retry fails again");
+  assert.equal(await state(), "plain");
+  assert.match(second.stderr, new RegExp(`git reset --hard ${v1} && \\./start\\.sh`), "still the code before the update");
+  const history = await fs.readFile(path.join(server, ".update-backups", "update-history.log"), "utf8");
+  assert.equal(history.match(new RegExp(` ${v1} ${v2}$`, "gm"))?.length, 1, "the update is recorded once");
+
+  const rollback = await runUpdate(server, "--rollback", "--yes");
+  assert.equal(rollback.code, 0, rollback.stderr);
+  assert.equal(await git(server, "rev-parse", "HEAD"), v1);
+  assert.equal((await fs.readFile(path.join(server, "version.txt"), "utf8")).trim(), "v1");
+  assert.equal(await state(), "plain");
+  assert.match(await fs.readFile(path.join(server, "start.log"), "utf8"), /started-v1\n$/);
 });

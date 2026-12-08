@@ -182,7 +182,8 @@ den neuen Schlüssel unter `.update-backups/config/`. Den alten aufheben: älter
 `./update.sh --rollback` geht zurück und speichert die Geheimnisse für eine Version vor #284
 vorher wieder im Klartext. Beim ersten Update auf #284 läuft noch das alte `update.sh`, das keinen
 Verlauf schreibt: Scheitert dann der Start, speichert `start.sh` die eben verschlüsselten Geheimnisse
-selbst wieder im Klartext und nennt den Rückweg `git reset --hard ORIG_HEAD && ./start.sh`.
+selbst wieder im Klartext, trägt das Update in den Verlauf ein und nennt den vorigen Stand mit
+Hash. Auch nach einem zweiten Fehlversuch führt `./update.sh --rollback` dorthin zurück.
 
 Mongo-Backups können unabhängig vom Update geprüft und – nur bei gestopptem OmniFM, mit ausdrücklichem
 `--force` und einem zusätzlichen Sicherheits-Snapshot des aktuellen Stands – wiederhergestellt werden:

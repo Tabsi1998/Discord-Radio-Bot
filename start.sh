@@ -34,8 +34,27 @@ mkdir -p "$RUN_DIR" "$LOG_DIR"
 
 DEPLOY_STARTED=0
 SECRETS_SEALED=0
+# #284: the commit the running code replaced, from update.sh's history. The
+# first update runs an update.sh from before #284, which records nothing when
+# the start fails; git pull's ORIG_HEAD is then recorded here once, because a
+# retry's git pull overwrites ORIG_HEAD and --rollback reads only the history.
+previous_rev() {
+  local history="$ROOT/.update-backups/update-history.log" head orig from
+  head="$(git -C "$ROOT" rev-parse -q --verify HEAD 2>/dev/null)" || return 1
+  from="$(awk -v cur="$head" '$3 == cur && $2 != $3 && $4 != "rollback" { found = $2 } END { print found }' "$history" 2>/dev/null || true)"
+  if [ -z "$from" ]; then
+    orig="$(git -C "$ROOT" rev-parse -q --verify ORIG_HEAD 2>/dev/null)" || return 1
+    if [ "$orig" = "$head" ] || ! git -C "$ROOT" merge-base --is-ancestor "$orig" "$head" 2>/dev/null; then
+      return 1
+    fi
+    mkdir -p "$(dirname "$history")"
+    printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$orig" "$head" >> "$history"
+    from="$orig"
+  fi
+  printf '%s\n' "$from"
+}
 cleanup_failed_start() {
-  local code=$?
+  local code=$? from
   if [ "$code" -ne 0 ] && [ "$DEPLOY_STARTED" -eq 1 ]; then
     printf "\033[1;31m[error]\033[0m Start fehlgeschlagen; räume teilweise gestartete Prozesse auf.\n" >&2
     "$ROOT/stop.sh" >/dev/null 2>&1 || true
@@ -44,7 +63,11 @@ cleanup_failed_start() {
     # are opened again; the next start seals them anew.
     if [ "$SECRETS_SEALED" -eq 1 ]; then
       if ( cd "$ROOT" && node scripts/database.mjs decrypt-secrets ) >&2; then
-        printf "\033[1;31m[error]\033[0m Geheimnisse wieder im Klartext. Kam dieser Start aus ./update.sh, geht es zurueck auf den vorigen Stand mit: git reset --hard ORIG_HEAD && ./start.sh\n" >&2
+        if from="$(previous_rev)"; then
+          printf "\033[1;31m[error]\033[0m Geheimnisse wieder im Klartext. Zurueck auf den vorigen Stand %s: ./update.sh --rollback (oder git reset --hard %s && ./start.sh)\n" "${from:0:7}" "$from" >&2
+        else
+          printf "\033[1;31m[error]\033[0m Geheimnisse wieder im Klartext. Kam dieser Start aus ./update.sh, nennt git reflog den vorigen Stand; zurueck mit: git reset --hard <Stand> && ./start.sh\n" >&2
+        fi
       else
         printf "\033[1;31m[error]\033[0m Geheimnisse bleiben verschluesselt; vor einem Rueckweg auf eine Version vor #284 erst node scripts/database.mjs decrypt-secrets ausfuehren.\n" >&2
       fi
