@@ -176,6 +176,11 @@ Passt der Schlüssel nicht mehr zu den Daten, bricht `start.sh` vor dem Umschalt
 laufende Version bleibt. Das Owner-Cockpit zeigt den Stand unter „Geheimnisse“. Mit dem Rückweg
 `OMNIFM_PUBLIC_BACKEND=fastapi` speichert `start.sh` die Geheimnisse wieder im Klartext, weil FastAPI
 nur diese lesen kann; zurück auf `node` verschlüsselt der nächste Start sie erneut.
+`./update.sh --rotate-key` prüft den Schlüssel, bevor es OmniFM stoppt, und sichert den alten und
+den neuen Schlüssel unter `.update-backups/config/`. Den alten aufheben: ältere MongoDB-Backups
+öffnet nur er. Scheitert der Start nach einem Update, steht das Update trotzdem im Verlauf:
+`./update.sh --rollback` geht zurück und speichert die Geheimnisse für eine Version vor #284
+vorher wieder im Klartext.
 
 Mongo-Backups können unabhängig vom Update geprüft und – nur bei gestopptem OmniFM, mit ausdrücklichem
 `--force` und einem zusätzlichen Sicherheits-Snapshot des aktuellen Stands – wiederhergestellt werden:

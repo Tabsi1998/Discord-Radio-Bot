@@ -52,6 +52,7 @@ import {
   sectionResponse,
 } from "../../lib/owner-config.js";
 import { SecretKeyError, sealOwnerSecrets } from "../../lib/stored-secrets.js";
+import { tokenKeyFrom } from "../../lib/token-crypto.js";
 import { licenseRows, parseIntLike } from "../../lib/owner-licenses.js";
 import {
   FAILOVER_HISTORY_EVENTS,
@@ -690,7 +691,7 @@ export function createAdminRoutesHandler(deps) {
         // Merged with the stored, sealed values: a secret sent back masked
         // keeps its sealed value; new ones are sealed before they are written (#284).
         const raw = await loadOwnerConfigStored();
-        const next = sealOwnerSecrets(section === "access" ? saveData : mergedSectionForSave(raw, section, saveData));
+        const next = sealOwnerSecrets(section === "access" ? saveData : mergedSectionForSave(raw, section, saveData), tokenKeyFrom(), { stored: raw });
         await getDb().collection("owner_config").updateOne({ _id: OWNER_CONFIG_ID }, { $set: { [section]: next } }, { upsert: true });
         // A new Discord login or plan price works at once, not only after the next sync.
         if (section === "system") await syncDiscordOauthFromOwnerConfig().catch(() => false);

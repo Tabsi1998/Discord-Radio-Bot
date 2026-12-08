@@ -243,6 +243,22 @@ rollback_update() {
   log "Rollback abgeschlossen. Das naechste ./update.sh holt wieder den neuesten Stand - erst updaten, wenn der Fehler behoben ist."
 }
 
+# backend/.env and frontend/.env into .update-backups/config/<time>[-<label>]/;
+# sets BACKUP_DIR to that directory.
+backup_config() {
+  local dir config_file
+  dir="$ROOT/.update-backups/config/$(date -u +%Y%m%dT%H%M%SZ)${1:+-$1}"
+  mkdir -p "$dir"
+  for config_file in backend/.env frontend/.env; do
+    if [ -f "$ROOT/$config_file" ]; then
+      mkdir -p "$dir/$(dirname "$config_file")"
+      cp -p "$ROOT/$config_file" "$dir/$config_file"
+    fi
+  done
+  log "Konfigurations-Backup: $dir"
+  BACKUP_DIR="$dir"
+}
+
 # A new OMNIFM_TOKEN_KEY for the secrets in MongoDB (#284). OmniFM stops,
 # everything is sealed again with the new key, OmniFM starts. Until the end
 # the old key stays as OMNIFM_TOKEN_KEY_PREVIOUS, so an interrupted change
@@ -255,14 +271,23 @@ rotate_key() {
     read -r -p "Jetzt wechseln? [j/N] " answer || answer=""
     case "$answer" in j|J|ja|Ja|y|Y) ;; *) die "Abgebrochen, nichts veraendert." ;; esac
   fi
+  # A key that already does not open the secrets stops here, while OmniFM
+  # still runs and backend/.env is untouched: after the stop, start.sh would
+  # refuse to start with it.
+  ( cd "$ROOT" && node scripts/database.mjs check-secrets ) \
+    || die "Der Schluessel in backend/.env oeffnet die Geheimnisse nicht; nichts geaendert, OmniFM laeuft weiter."
+  # The old key still opens older MongoDB backups; the new one everything after.
+  backup_config "vor-schluesselwechsel"
   "$ROOT/stop.sh" || true
   if ! ( cd "$ROOT" && node scripts/database.mjs rotate-key ); then
+    backup_config "schluesselwechsel-unfertig"
     log "Schluesselwechsel nicht fertig. OmniFM startet trotzdem wieder (beide Schluessel oeffnen alles); ./update.sh --rotate-key setzt den Wechsel fort."
     ./start.sh
     exit 1
   fi
+  backup_config "neuer-schluessel"
   ./start.sh
-  log "Schluesselwechsel abgeschlossen."
+  log "Schluesselwechsel abgeschlossen. Den neuen Schluessel (backend/.env) zusaetzlich ausserhalb des Servers sichern."
 }
 
 cleanup_logs() {
@@ -337,15 +362,7 @@ on_update_exit() {
 }
 trap on_update_exit EXIT
 
-BACKUP_DIR="$ROOT/.update-backups/config/$(date -u +%Y%m%dT%H%M%SZ)"
-mkdir -p "$BACKUP_DIR"
-for config_file in backend/.env frontend/.env; do
-  if [ -f "$ROOT/$config_file" ]; then
-    mkdir -p "$BACKUP_DIR/$(dirname "$config_file")"
-    cp -p "$ROOT/$config_file" "$BACKUP_DIR/$config_file"
-  fi
-done
-log "Konfigurations-Backup: $BACKUP_DIR"
+backup_config
 
 # Runtime fallback files and MongoDB are production data. Create both
 # snapshots before touching Git or dependencies. A failed database backup is a
@@ -397,10 +414,18 @@ else
 fi
 
 log "Bereite Update vor und starte Frontend, API und Discord-Runtime gemeinsam neu..."
-./start.sh
+# Recorded before the start: when it fails (start.sh may already have stopped
+# the old version and sealed the secrets), --rollback still finds the way back
+# and opens the secrets again for a version before #284.
 if [ -n "${PRE_PULL_REV:-}" ]; then
   mkdir -p "$(dirname "$UPDATE_HISTORY")"
   printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$PRE_PULL_REV" "$(git rev-parse HEAD)" >> "$UPDATE_HISTORY"
+fi
+if ! ./start.sh; then
+  if [ -n "${PRE_PULL_REV:-}" ] && [ "$PRE_PULL_REV" != "$(git rev-parse HEAD)" ]; then
+    die "Start der neuen Version fehlgeschlagen (Log oben). Zurueck auf den vorigen Stand: ./update.sh --rollback"
+  fi
+  die "Start fehlgeschlagen (Log oben)."
 fi
 
 bot_running() {

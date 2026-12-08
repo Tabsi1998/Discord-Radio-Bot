@@ -56,6 +56,18 @@ test("sealed: every secret field, nothing else; opened: the same document again"
   assert.deepEqual(openOwnerSecrets(ownerConfig(), [KEY]).doc, ownerConfig(), "plain values of an older installation are taken as they are");
 });
 
+test("a new secret that only looks sealed is sealed too; a stored one is kept as it is", () => {
+  const stored = sealOwnerSecrets(ownerConfig(), KEY);
+  const typed = { ...stored, discord: { ...stored.discord, commander: { ...stored.discord.commander, token: "enc:typed-by-the-owner" } } };
+  const saved = sealOwnerSecrets(typed, KEY, { keys: [KEY], stored });
+  assert.notEqual(saved.discord.commander.token, "enc:typed-by-the-owner", "no plain value with the prefix is stored");
+  assert.equal(openOwnerSecrets(saved, [KEY]).doc.discord.commander.token, "enc:typed-by-the-owner");
+  assert.equal(saved.discord.workers[0].token, stored.discord.workers[0].token, "an unchanged sealed value stays");
+  // A stored value no key opens (key changed) is kept, not sealed a second time.
+  const foreign = sealOwnerSecrets(ownerConfig(), OTHER);
+  assert.equal(sealOwnerSecrets(foreign, KEY, { keys: [KEY], stored: foreign }).discord.commander.token, foreign.discord.commander.token);
+});
+
 test("another key opens nothing: the secrets count as empty and are named", () => {
   const sealed = sealOwnerSecrets(ownerConfig(), KEY);
   const { doc, failed } = openOwnerSecrets(sealed, [OTHER]);
@@ -212,4 +224,9 @@ test("scripts/database.mjs: check, seal and change the key, also after an interr
   // A key that opens nothing stops the deployment before the switch.
   updateEnvFile(envFile, { OMNIFM_TOKEN_KEY: randomBytes(32).toString("hex") });
   await assert.rejects(run("check-secrets"), (error) => error.code === 1 && /öffnet diese Geheimnisse in MongoDB nicht/.test(error.stderr));
+
+  // rotate-key with that key changes nothing, not even backend/.env (the next start would fail).
+  const before = fs.readFileSync(envFile, "utf8");
+  await assert.rejects(run("rotate-key"), (error) => error.code === 1 && /öffnet diese Geheimnisse/.test(error.stderr) && /nichts geändert/.test(error.stderr));
+  assert.equal(fs.readFileSync(envFile, "utf8"), before, "backend/.env stays as it was");
 });

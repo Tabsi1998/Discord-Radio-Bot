@@ -64,6 +64,12 @@ async function rotateKey(db, envFile) {
   const current = parseTokenKey(fileValues.OMNIFM_TOKEN_KEY);
   const previous = parseTokenKey(fileValues.OMNIFM_TOKEN_KEY_PREVIOUS);
   if (!current) throw new Error(`OMNIFM_TOKEN_KEY fehlt in ${envFile}; ./start.sh legt einen an, dann ist kein Wechsel nötig.`);
+  // Before anything is written: with a key that does not open the secrets, the
+  // new file would leave OmniFM unable to start (check-secrets in start.sh).
+  const { unopenable } = await checkStoredSecrets(db, [current, previous].filter(Boolean));
+  if (unopenable.length) {
+    throw new Error(`OMNIFM_TOKEN_KEY in ${envFile} öffnet diese Geheimnisse nicht: ${unopenable.join(", ")}. Kein Wechsel, nichts geändert.`);
+  }
   let key = current;
   if (!previous) {
     key = randomBytes(32);

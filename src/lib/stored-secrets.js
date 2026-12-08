@@ -43,10 +43,27 @@ function mapSecrets(value, fn, path = []) {
   return out;
 }
 
-/** Every secret sealed with the current key; sealed and empty ones stay as they are. */
-export function sealOwnerSecrets(doc, key = tokenKeyFrom()) {
+/** Every sealed value in the secret fields of a stored document. */
+function sealedValuesOf(doc) {
+  const values = new Set();
+  mapSecrets(doc, (value) => {
+    if (isSealed(value)) values.add(value);
+    return value;
+  });
+  return values;
+}
+
+/**
+ * Every secret sealed with the current key; empty ones stay. A value with the
+ * prefix stays only when it is sealed already: taken from `stored` (the
+ * document as it is in MongoDB) or opened by one of the keys. One the owner
+ * typed that only starts with "enc:" is sealed like any other.
+ */
+export function sealOwnerSecrets(doc, key = tokenKeyFrom(), { keys = tokenKeysFrom(), stored = null } = {}) {
+  const kept = stored ? sealedValuesOf(stored) : new Set();
+  const opens = (value) => decryptToken(value.slice(SECRET_PREFIX.length), [key, ...keys]) !== null;
   return mapSecrets(doc, (value) => {
-    if (!value || isSealed(value)) return value;
+    if (!value || (isSealed(value) && (kept.has(value) || opens(value)))) return value;
     if (!key) throw new SecretKeyError(MISSING_KEY_MESSAGE);
     return SECRET_PREFIX + encryptToken(value, key);
   });
