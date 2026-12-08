@@ -104,6 +104,9 @@ SITE_PORT = 18053
 LIGHTHOUSE_GOAL = 90
 LIGHTHOUSE_TOLERANCE = 5
 API_TOKEN = "ci-owner-token"
+# The key the Node API under test seals the owner console's secrets with (#284);
+# a test value, nothing real is sealed with it.
+CONTRACT_TOKEN_KEY = "ab" * 32
 MASK = "•" * 8
 
 ENV_USE = re.compile(r"process\.env\.([A-Z][A-Z0-9_]*)|process\.env\[['\"]([A-Z][A-Z0-9_]*)['\"]\]")
@@ -1367,6 +1370,7 @@ def node_contract_suite(context: Context) -> str:
         "OMNIFM_TEST_STREAM_ORIGIN": env["OMNIFM_TEST_STREAM_ORIGIN"],
         "WEB_SERVER_ENABLED": "1", "WEB_BIND": "127.0.0.1", "WEB_INTERNAL_PORT": str(NODE_CONTRACT_PORT),
         "PUBLIC_WEB_URL": base, "OMNIFM_RUNTIME_DATA_DIR": str(scratch), "LOGS_DIR": str(scratch / "logs"),
+        "OMNIFM_TOKEN_KEY": CONTRACT_TOKEN_KEY,
         # The suite fires hundreds of requests from one address; the limiter
         # would turn real gaps into 429 noise.
         "API_RATE_LIMIT_MAX": "10000", "API_RATE_LIMIT_PREMIUM_MAX": "1000", "API_RATE_LIMIT_OWNER_MAX": "10000",
@@ -1391,7 +1395,7 @@ def node_contract_suite(context: Context) -> str:
     return f"{describe_counts(counts)} against Node; {verdict}. Gap list: {path}"
 
 
-def check_owner_contract(in_mongo, run_mongo, base: str = "") -> None:
+def check_owner_contract(in_mongo, run_mongo, base: str = "", sealed_secrets: bool = False) -> None:
     request = functools.partial(globals()["request"], base=base)
     _, _, health = request("GET", "/api/health")
     expect(health.get("ok") is True, f"/api/health is not ok: {health}")
@@ -1414,11 +1418,21 @@ def check_owner_contract(in_mongo, run_mongo, base: str = "") -> None:
     expect(saved.get("ok") and oauth.get("clientSecretSet") is True and oauth.get("clientSecret") == MASK,
            f"the saved OAuth secret is not masked in the answer: {oauth}")
 
-    # Saving the form again sends the mask back. It must not become the secret.
+    # #284: the Node API stores it sealed; a dump of the document shows no
+    # secret. FastAPI, the way back until #291, keeps it plain.
+    kept = "local-secret"
+    if sealed_secrets:
+        kept = in_mongo("d.owner_config.find_one({'_id':'global'})['system']['discordOAuth']['clientSecret']")
+        expect(str(kept).startswith("enc:v1:"), f"the client secret is not stored sealed: {str(kept)[:10]!r}...")
+        expect("local-secret" not in json.dumps(in_mongo("d.owner_config.find_one({'_id':'global'})"), default=str),
+               "the client secret is stored in plain text")
+
+    # Saving the form again sends the mask back. It must not become the
+    # secret: the stored value stays exactly as it was.
     request("PUT", "/api/admin/config", token=API_TOKEN, body={
         "section": "system", "data": {"discordOAuth": dict(secret, clientSecret=MASK, clientSecretSet=True)}})
     stored = in_mongo("d.owner_config.find_one({'_id':'global'})['system']['discordOAuth']")
-    expect(stored.get("clientSecret") == "local-secret", "writing the masked value back replaced the real client secret")
+    expect(stored.get("clientSecret") == kept, "writing the masked value back replaced the real client secret")
     expect("clientSecretSet" not in stored, "clientSecretSet leaked into the stored document")
 
     _, _, integration = request("POST", "/api/admin/integrations/test", token=API_TOKEN,
@@ -1509,11 +1523,12 @@ def node_owner_contract(context: Context) -> str:
         "MONGO_URL": url, "DB_NAME": env["DB_NAME"], "API_ADMIN_TOKEN": API_TOKEN,
         "WEB_SERVER_ENABLED": "1", "WEB_BIND": "127.0.0.1", "WEB_INTERNAL_PORT": str(NODE_OWNER_CONTRACT_PORT),
         "PUBLIC_WEB_URL": base, "OMNIFM_RUNTIME_DATA_DIR": str(scratch), "LOGS_DIR": str(scratch / "logs"),
+        "OMNIFM_TOKEN_KEY": CONTRACT_TOKEN_KEY,
     })
     start_process(context, "node-owner-api", [node, "scripts/serve-node-api.mjs"], cwd=ROOT, env=node_env,
                   url=f"{base}/api/health", seconds=90)
     try:
-        check_owner_contract(in_mongo, run_mongo, base=base)
+        check_owner_contract(in_mongo, run_mongo, base=base, sealed_secrets=True)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     return "the owner contract holds end to end against Node"
@@ -1542,6 +1557,7 @@ def node_dashboard_proxy(context: Context) -> str:
         "WEB_SERVER_ENABLED": "1", "WEB_BIND": "127.0.0.1", "WEB_INTERNAL_PORT": str(NODE_API_PORT),
         "TRUST_PROXY_HEADERS": "1", "TRUSTED_PROXY_IPS": "127.0.0.1,::1", "PUBLIC_WEB_URL": proxy_base,
         "OMNIFM_RUNTIME_DATA_DIR": str(scratch), "LOGS_DIR": str(scratch / "logs"),
+        "OMNIFM_TOKEN_KEY": CONTRACT_TOKEN_KEY,
     })
     start_process(context, "node-api", [node, "scripts/serve-node-api.mjs"], cwd=ROOT, env=node_env,
                   url=f"http://127.0.0.1:{NODE_API_PORT}/api/auth/session", seconds=90)
@@ -1614,6 +1630,7 @@ def node_public_entry(context: Context) -> str:
     common = dict(node_path_env(context, node), **{
         "MONGO_URL": url, "DB_NAME": env["DB_NAME"], "API_ADMIN_TOKEN": API_TOKEN, "PUBLIC_WEB_URL": public_base,
         "OMNIFM_RUNTIME_DATA_DIR": str(scratch), "LOGS_DIR": str(scratch / "logs"),
+        "OMNIFM_TOKEN_KEY": CONTRACT_TOKEN_KEY,
     })
     runtime_env = dict(common, **{
         "WEB_SERVER_ENABLED": "1", "WEB_BIND": "127.0.0.1", "WEB_INTERNAL_PORT": str(NODE_RUNTIME_PORT),

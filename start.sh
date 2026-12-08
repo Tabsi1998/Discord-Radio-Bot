@@ -347,6 +347,13 @@ log "Prüfe FastAPI-Import vor dem Umschalten..."
 ( cd "$ROOT/backend" && "$VENV/bin/python" -c "import server as app; assert app.mongo_is_reachable(), 'MongoDB nicht erreichbar'" ) \
   || die "FastAPI-Preflight fehlgeschlagen; laufende Version bleibt aktiv."
 
+# #284: the owner console's secrets are sealed with OMNIFM_TOKEN_KEY. A key
+# that no longer opens them would start the bots without tokens, so the
+# deployment stops here, while the running version stays.
+log "Prüfe den Schlüssel der Geheimnisse (OMNIFM_TOKEN_KEY)..."
+( cd "$ROOT" && node scripts/database.mjs check-secrets ) \
+  || die "Die Geheimnisse in MongoDB passen nicht zum Schlüssel in backend/.env; laufende Version bleibt aktiv."
+
 log "Prüfe DB-gesteuerte Discord-Konfiguration vor dem Umschalten..."
 set +e
 ( cd "$ROOT" && DRY_RUN=1 node src/entrypoints/from-owner-config.mjs >"$LOG_DIR/bot-preflight.log" 2>&1 )
@@ -448,6 +455,24 @@ MIGRATION_OUTPUT="$(bash "$ROOT/scripts/migrate-runtime-data.sh" "$ROOT")" \
 if [ -n "$MIGRATION_OUTPUT" ]; then
   log "Laufzeitdateien ziehen nach runtime-data/ um:"
   printf '%s\n' "$MIGRATION_OUTPUT" | sed 's/^/  /'
+fi
+
+# #284: plain secrets of the owner console are sealed now, while no OmniFM
+# process reads them. A failure leaves them as they are: the new version
+# reads plain ones too, and the next start tries again. FastAPI, the way back
+# until #291 (OMNIFM_PUBLIC_BACKEND=fastapi), reads only plain ones: then they
+# are opened instead, and the Node bot reads them plain as well.
+if [ "$PUBLIC_BACKEND" = "fastapi" ]; then
+  if SEAL_OUTPUT="$(cd "$ROOT" && node scripts/database.mjs decrypt-secrets 2>&1)"; then
+    [ -z "$SEAL_OUTPUT" ] || log "$SEAL_OUTPUT"
+  else
+    # Everything is stopped already; going on beats leaving OmniFM down.
+    warn "FastAPI braucht die Geheimnisse im Klartext, das Entschluesseln schlug fehl (node scripts/database.mjs decrypt-secrets von Hand wiederholen): $SEAL_OUTPUT"
+  fi
+elif SEAL_OUTPUT="$(cd "$ROOT" && node scripts/database.mjs encrypt-secrets 2>&1)"; then
+  [ -z "$SEAL_OUTPUT" ] || log "$SEAL_OUTPUT"
+else
+  warn "Geheimnisse bleiben vorerst unverschlüsselt: $SEAL_OUTPUT"
 fi
 
 port_is_open() {
