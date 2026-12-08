@@ -1,6 +1,6 @@
 """scripts/local_check.py: --changed and the npm ci skip (#553).
 
-Here because the backend group of the local check and the CI run this folder;
+The contract group of the local check runs this folder (#291);
 local_check.py needs nothing but the standard library.
 """
 
@@ -33,7 +33,7 @@ def test_no_changes_run_the_repository_group():
     assert local_check.changed_groups([])[0] == {"repository"}
 
 
-def test_frontend_alone_leaves_out_only_backend():
+def test_frontend_alone_leaves_out_only_contract():
     groups, _ = local_check.changed_groups(["frontend/src/App.jsx", "frontend/package.json", "docs/a.md"])
     # node stays: ESLint lints frontend/src and the unit suite reads the frontend.
     assert groups == {"repository", "node", "frontend", "extra"}

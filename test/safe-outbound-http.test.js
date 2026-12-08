@@ -291,7 +291,7 @@ test("the owner's stream test plays the local test sender of the contract suite 
   const { once } = await import("node:events");
   const { testStationStream } = await import("../src/lib/owner-stations.js");
   const { mp3Frames } = await import("./support/stream-probe-server.mjs");
-  // What backend/tests/conftest.py serves: MP3 frames with an icy-name.
+  // What test/contract/conftest.py serves: MP3 frames with an icy-name.
   const server = http.createServer((req, res) => {
     res.writeHead(200, { "Content-Type": "audio/mpeg", "icy-name": "OmniFM Test Stream", "icy-br": "128" });
     res.end(mp3Frames(24));
