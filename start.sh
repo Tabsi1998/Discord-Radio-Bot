@@ -33,11 +33,22 @@ BACKEND_PORT="${BACKEND_PORT:-8001}"
 mkdir -p "$RUN_DIR" "$LOG_DIR"
 
 DEPLOY_STARTED=0
+SECRETS_SEALED=0
 cleanup_failed_start() {
   local code=$?
   if [ "$code" -ne 0 ] && [ "$DEPLOY_STARTED" -eq 1 ]; then
     printf "\033[1;31m[error]\033[0m Start fehlgeschlagen; räume teilweise gestartete Prozesse auf.\n" >&2
     "$ROOT/stop.sh" >/dev/null 2>&1 || true
+    # #284: this run sealed plain secrets. The version before it (an update.sh
+    # from before #284 records no way back yet) reads only plain ones, so they
+    # are opened again; the next start seals them anew.
+    if [ "$SECRETS_SEALED" -eq 1 ]; then
+      if ( cd "$ROOT" && node scripts/database.mjs decrypt-secrets ) >&2; then
+        printf "\033[1;31m[error]\033[0m Geheimnisse wieder im Klartext. Kam dieser Start aus ./update.sh, geht es zurueck auf den vorigen Stand mit: git reset --hard ORIG_HEAD && ./start.sh\n" >&2
+      else
+        printf "\033[1;31m[error]\033[0m Geheimnisse bleiben verschluesselt; vor einem Rueckweg auf eine Version vor #284 erst node scripts/database.mjs decrypt-secrets ausfuehren.\n" >&2
+      fi
+    fi
   fi
   return "$code"
 }
@@ -470,7 +481,11 @@ if [ "$PUBLIC_BACKEND" = "fastapi" ]; then
     warn "FastAPI braucht die Geheimnisse im Klartext, das Entschluesseln schlug fehl (node scripts/database.mjs decrypt-secrets von Hand wiederholen): $SEAL_OUTPUT"
   fi
 elif SEAL_OUTPUT="$(cd "$ROOT" && node scripts/database.mjs encrypt-secrets 2>&1)"; then
-  [ -z "$SEAL_OUTPUT" ] || log "$SEAL_OUTPUT"
+  # Output means something was sealed; a failed start opens it again (cleanup_failed_start).
+  if [ -n "$SEAL_OUTPUT" ]; then
+    SECRETS_SEALED=1
+    log "$SEAL_OUTPUT"
+  fi
 else
   warn "Geheimnisse bleiben vorerst unverschlüsselt: $SEAL_OUTPUT"
 fi

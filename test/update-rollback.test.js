@@ -191,3 +191,28 @@ test("--rotate-key checks, stops, rotates, starts and backs up the old and the n
   assert.ok(backups.some((text) => /OMNIFM_TOKEN_KEY=old/.test(text)), "the old key is kept: older MongoDB backups need it");
   assert.ok(backups.some((text) => /OMNIFM_TOKEN_KEY=new/.test(text)), "the new key is backed up");
 });
+
+test("a second update after a failed start records no line and keeps the way back", async (t) => {
+  const { server } = await setup(t, { v2StartFails: true });
+  const v1 = await git(server, "rev-parse", "HEAD");
+  assert.notEqual((await run(server)).code, 0);
+  const v2 = await git(server, "rev-parse", "HEAD");
+  assert.notEqual((await run(server)).code, 0, "the retry fails again");
+  const history = await fs.readFile(path.join(server, ".update-backups", "update-history.log"), "utf8");
+  assert.doesNotMatch(history, new RegExp(` ${v2} ${v2}$`, "m"), "no line for an update that changed nothing");
+  const rollback = await run(server, "--rollback", "--yes");
+  assert.equal(rollback.code, 0, rollback.stderr);
+  assert.equal(await git(server, "rev-parse", "HEAD"), v1);
+});
+
+test("--rollback passes over lines of an update that changed nothing", async (t) => {
+  const { server } = await setup(t);
+  const v1 = await git(server, "rev-parse", "HEAD");
+  assert.equal((await run(server)).code, 0);
+  const v2 = await git(server, "rev-parse", "HEAD");
+  // An older update.sh wrote a line for every run, also one without new code.
+  await fs.appendFile(path.join(server, ".update-backups", "update-history.log"), `2026-01-01T00:00:00Z ${v2} ${v2}\n`);
+  const rollback = await run(server, "--rollback", "--yes");
+  assert.equal(rollback.code, 0, rollback.stderr);
+  assert.equal(await git(server, "rev-parse", "HEAD"), v1);
+});

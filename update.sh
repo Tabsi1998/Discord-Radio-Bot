@@ -207,10 +207,11 @@ rollback_update() {
   local confirm="${1:-}" current line at from to answer
   [ -d "$ROOT/.git" ] || die "Kein Git-Repository - ein Rollback ist nicht moeglich."
   current="$(git -C "$ROOT" rev-parse HEAD)"
-  line="$(awk -v cur="$current" '$3 == cur && $4 != "rollback" { found = $0 } END { print found }' "$UPDATE_HISTORY" 2>/dev/null || true)"
+  # Lines whose update changed nothing (a retry after a failed start, or
+  # an older update.sh) do not hide the update that brought the code.
+  line="$(awk -v cur="$current" '$3 == cur && $2 != $3 && $4 != "rollback" { found = $0 } END { print found }' "$UPDATE_HISTORY" 2>/dev/null || true)"
   [ -n "$line" ] || die "Fuer den laufenden Stand ${current:0:7} steht kein Update in $UPDATE_HISTORY. Ein Rollback geht nur auf einen Stand, den ./update.sh ersetzt hat."
   read -r at from to _ <<<"$line"
-  [ "$from" != "$to" ] || die "Das letzte Update hat den Code nicht geaendert; es gibt nichts zurueckzurollen."
   git -C "$ROOT" cat-file -e "${from}^{commit}" 2>/dev/null || die "Der vorige Stand ${from:0:7} ist im Repository nicht mehr vorhanden."
   git -C "$ROOT" diff --quiet HEAD -- || die "Lokale Git-Aenderungen vorhanden. Erst sichern, dann zurueckrollen."
 
@@ -417,7 +418,7 @@ log "Bereite Update vor und starte Frontend, API und Discord-Runtime gemeinsam n
 # Recorded before the start: when it fails (start.sh may already have stopped
 # the old version and sealed the secrets), --rollback still finds the way back
 # and opens the secrets again for a version before #284.
-if [ -n "${PRE_PULL_REV:-}" ]; then
+if [ -n "${PRE_PULL_REV:-}" ] && [ "$PRE_PULL_REV" != "$(git rev-parse HEAD)" ]; then
   mkdir -p "$(dirname "$UPDATE_HISTORY")"
   printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$PRE_PULL_REV" "$(git rev-parse HEAD)" >> "$UPDATE_HISTORY"
 fi
