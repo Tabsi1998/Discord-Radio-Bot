@@ -41,7 +41,7 @@ async function runStart(t, { sealOutput, ending }) {
     + `if (command === "encrypt-secrets" && ${JSON.stringify(sealOutput)}) console.log(${JSON.stringify(sealOutput)});\n`);
   const { head, seal } = await startScript();
   const script = path.join(root, "start-under-test.sh");
-  await fs.writeFile(script, ["set -euo pipefail", `ROOT=${JSON.stringify(root)}`, "PUBLIC_BACKEND=node", head,
+  await fs.writeFile(script, ["set -euo pipefail", `ROOT=${JSON.stringify(root)}`, head,
     "DEPLOY_STARTED=1", seal, ending, ""].join("\n"));
   const env = { ...process.env, PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH || ""}` };
   const read = (file) => fs.readFile(path.join(root, file), "utf8").catch(() => "");
@@ -131,7 +131,7 @@ async function firstUpdateSetup(t) {
     + "if (command === \"decrypt-secrets\") fs.writeFileSync(\"secrets.state\", \"plain\\n\");\n");
   const { head, seal } = await startScript();
   await fs.writeFile(path.join(developer, "start.sh"), ["#!/usr/bin/env bash", "set -euo pipefail",
-    "ROOT=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")\" && pwd)\"", "PUBLIC_BACKEND=node", head,
+    "ROOT=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")\" && pwd)\"", head,
     "DEPLOY_STARTED=1", seal, 'die "API antwortet nicht."', ""].join("\n"), { mode: 0o755 });
   await git(developer, "add", "-A");
   await git(developer, "commit", "-q", "-m", "v2");
