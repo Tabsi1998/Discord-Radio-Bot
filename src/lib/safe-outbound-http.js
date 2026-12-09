@@ -277,7 +277,7 @@ function lookupWithDeadline(activeResolver, hostname, { timeoutMs, signal }) {
 
 /**
  * @param {string} hostname
- * @param {{ resolver?: Function, lookupFn?: Function, retryCount?: number, retryDelayMs?: number }} [options]
+ * @param {{ resolver?: Function, lookupFn?: Function, retryCount?: number, retryDelayMs?: number, dnsTimeoutMs?: number, signal?: AbortSignal }} [options]
  */
 async function resolveHostnameForOutboundRequest(hostname, {
   resolver = dnsLookup,
