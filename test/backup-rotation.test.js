@@ -4,7 +4,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { rotateDirectory, selectBackupsToKeep, weekKey } from "../scripts/rotate-backups.mjs";
+import {
+  readEnvFile,
+  rotateDirectory,
+  rotateSnapshots,
+  selectBackupsToKeep,
+  selectSnapshotsToKeep,
+  snapshotRetentionFromEnv,
+  weekKey,
+} from "../scripts/rotate-backups.mjs";
 
 const DAY = 86400000;
 const NOW = Date.UTC(2026, 8, 24, 4, 15);
@@ -71,4 +79,55 @@ test("rotation removes old archives with their checksum and dump log", (t) => {
   assert.ok(left.includes(".last-restore-check.json"), "other files are never touched");
   assert.ok(left.includes("mongodb-omnifm-00.archive.gz.log"));
   assert.ok(!left.some((name) => name.startsWith("mongodb-omnifm-05")));
+});
+
+test("update snapshots: the newest five stay, none older than 90 days (#525)", () => {
+  const entries = [1, 2, 3, 10, 40, 80, 100, 200].map((days) => ({ name: `s-${days}`, time: NOW - days * DAY }));
+  const keep = selectSnapshotsToKeep(entries, { keep: 5, maxDays: 90 }, { now: NOW });
+  assert.deepEqual([...keep].sort(), ["s-1", "s-10", "s-2", "s-3", "s-40"]);
+
+  const old = [{ name: "s-100", time: NOW - 100 * DAY }, { name: "s-200", time: NOW - 200 * DAY }];
+  assert.equal(selectSnapshotsToKeep(old, { keep: 5, maxDays: 90 }, { now: NOW }).size, 0, "old personal data goes");
+  assert.deepEqual([...selectSnapshotsToKeep(old, { keep: 5, maxDays: 90 }, { now: NOW, keepNewest: true })], ["s-100"],
+    "the newest env snapshot always stays");
+});
+
+test("update snapshots: defaults and settings", () => {
+  assert.deepEqual(snapshotRetentionFromEnv({}), { keep: 5, maxDays: 90 });
+  assert.deepEqual(snapshotRetentionFromEnv({ OMNIFM_UPDATE_BACKUP_KEEP: "3", OMNIFM_UPDATE_BACKUP_MAX_DAYS: "30" }), { keep: 3, maxDays: 30 });
+});
+
+test("snapshot rotation removes old directories and files, never dot files", (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "omnifm-snapshots-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const stamp = (name, days) => {
+    const time = new Date(NOW - days * DAY);
+    fs.utimesSync(path.join(directory, name), time, time);
+  };
+  for (const days of [1, 5, 120]) {
+    const name = `2026-snapshot-${days}`;
+    fs.mkdirSync(path.join(directory, name, "backend"), { recursive: true });
+    fs.writeFileSync(path.join(directory, name, "backend", ".env"), "X=1\n");
+    stamp(name, days);
+  }
+  fs.writeFileSync(path.join(directory, "runtime-root-old.tar.gz"), "x");
+  stamp("runtime-root-old.tar.gz", 95);
+  fs.writeFileSync(path.join(directory, ".lock"), "");
+  stamp(".lock", 400);
+
+  const dry = rotateSnapshots(directory, { dryRun: true, now: NOW, retention: { keep: 5, maxDays: 90 } });
+  assert.deepEqual(dry.removed.sort(), ["2026-snapshot-120", "runtime-root-old.tar.gz"]);
+  assert.equal(fs.readdirSync(directory).length, 5, "a dry run deletes nothing");
+
+  rotateSnapshots(directory, { now: NOW, retention: { keep: 5, maxDays: 90 } });
+  assert.deepEqual(fs.readdirSync(directory).sort(), [".lock", "2026-snapshot-1", "2026-snapshot-5"]);
+});
+
+test("the env file of the server sets the counts", (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "omnifm-envfile-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const file = path.join(directory, ".env");
+  fs.writeFileSync(file, "# comment\nOMNIFM_UPDATE_BACKUP_KEEP=2\nexport OMNIFM_BACKUP_KEEP_DAILY=\"7\"\n\nBROKEN LINE\n");
+  assert.deepEqual(readEnvFile(file), { OMNIFM_UPDATE_BACKUP_KEEP: "2", OMNIFM_BACKUP_KEEP_DAILY: "7" });
+  assert.deepEqual(readEnvFile(path.join(directory, "missing")), {});
 });

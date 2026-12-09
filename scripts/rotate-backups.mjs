@@ -7,6 +7,17 @@
 //   node scripts/rotate-backups.mjs <dir> [<dir> ...] [--dry-run]
 //
 // OMNIFM_BACKUP_KEEP_DAILY, _WEEKLY and _MONTHLY change the three counts.
+//
+// The other snapshots of update.sh (#525) – the env files under config/ and
+// the old runtime files under runtime-root/ – follow a simpler rule: the newest
+// OMNIFM_UPDATE_BACKUP_KEEP (5), none older than OMNIFM_UPDATE_BACKUP_MAX_DAYS
+// (90). The newest config snapshot always stays: it holds no personal data,
+// only the env file with the keys.
+//
+//   node scripts/rotate-backups.mjs --snapshots <dir> [--keep-newest] [--dry-run]
+//
+// --env-file <file> reads these settings from an env file (update.sh passes
+// backend/.env; the timer gets it from systemd).
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,6 +37,25 @@ export function retentionFromEnv(env = process.env) {
     weekly: positiveInt(env.OMNIFM_BACKUP_KEEP_WEEKLY, 8),
     monthly: positiveInt(env.OMNIFM_BACKUP_KEEP_MONTHLY, 6),
   };
+}
+
+export function snapshotRetentionFromEnv(env = process.env) {
+  return {
+    keep: positiveInt(env.OMNIFM_UPDATE_BACKUP_KEEP, 5),
+    maxDays: positiveInt(env.OMNIFM_UPDATE_BACKUP_MAX_DAYS, 90),
+  };
+}
+
+/** KEY=VALUE lines of an env file; comments, blanks and quotes as in backend/.env. */
+export function readEnvFile(file) {
+  const values = {};
+  if (!file || !fs.existsSync(file)) return values;
+  for (const line of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
+    const match = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
+    if (!match) continue;
+    values[match[1]] = match[2].trim().replace(/^(['"])(.*)\1$/, "$2");
+  }
+  return values;
 }
 
 function dayKey(time) {
@@ -85,16 +115,56 @@ export function rotateDirectory(directory, { dryRun = false, retention = retenti
   return { kept: entries.filter(({ name }) => keep.has(name)).map(({ name }) => name), removed };
 }
 
+/**
+ * Which update snapshots to keep. `entries` are { name, time }: the newest
+ * `keep`, none older than `maxDays`; with `keepNewest` the newest always stays.
+ */
+export function selectSnapshotsToKeep(entries, { keep, maxDays }, { now = Date.now(), keepNewest = false } = {}) {
+  // Same time: the later name (they carry a timestamp) counts as newer.
+  const newestFirst = [...entries].sort((a, b) => b.time - a.time || b.name.localeCompare(a.name));
+  const cutoff = now - maxDays * 86400000;
+  const kept = new Set(newestFirst.slice(0, keep).filter((entry) => entry.time >= cutoff).map((entry) => entry.name));
+  if (keepNewest && newestFirst.length > 0) kept.add(newestFirst[0].name);
+  return kept;
+}
+
+export function rotateSnapshots(directory, {
+  dryRun = false,
+  retention = snapshotRetentionFromEnv(),
+  keepNewest = false,
+  now = Date.now(),
+} = {}) {
+  if (!fs.existsSync(directory)) return { kept: [], removed: [] };
+  // Dot files such as locks or markers are never snapshots.
+  const entries = fs.readdirSync(directory)
+    .filter((name) => !name.startsWith("."))
+    .map((name) => ({ name, time: fs.statSync(path.join(directory, name)).mtimeMs }));
+  const keep = selectSnapshotsToKeep(entries, retention, { now, keepNewest });
+  const removed = entries.filter(({ name }) => !keep.has(name)).map(({ name }) => name);
+  if (!dryRun) {
+    for (const name of removed) fs.rmSync(path.join(directory, name), { recursive: true, force: true });
+  }
+  return { kept: entries.filter(({ name }) => keep.has(name)).map(({ name }) => name), removed };
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
   const dryRun = args.includes("--dry-run");
-  const directories = args.filter((arg) => !arg.startsWith("--"));
+  const snapshots = args.includes("--snapshots");
+  const keepNewest = args.includes("--keep-newest");
+  const envFileIndex = args.indexOf("--env-file");
+  const envFile = envFileIndex >= 0 ? args[envFileIndex + 1] : "";
+  const directories = args.filter((arg, index) => !arg.startsWith("--") && (envFileIndex < 0 || index !== envFileIndex + 1));
   if (directories.length === 0) {
-    console.error("Usage: node scripts/rotate-backups.mjs <dir> [<dir> ...] [--dry-run]");
+    console.error("Usage: node scripts/rotate-backups.mjs [--snapshots [--keep-newest]] [--env-file <file>] <dir> [<dir> ...] [--dry-run]");
     process.exit(2);
   }
+  // A variable that is already set wins over the file.
+  const env = { ...readEnvFile(envFile), ...process.env };
   for (const directory of directories) {
-    const { kept, removed } = rotateDirectory(directory, { dryRun });
+    const { kept, removed } = snapshots
+      ? rotateSnapshots(directory, { dryRun, keepNewest, retention: snapshotRetentionFromEnv(env) })
+      : rotateDirectory(directory, { dryRun, retention: retentionFromEnv(env) });
     console.log(`[OK] ${directory}: ${kept.length} kept, ${removed.length} ${dryRun ? "would be removed" : "removed"}`);
     for (const name of removed) console.log(`  - ${name}`);
   }
