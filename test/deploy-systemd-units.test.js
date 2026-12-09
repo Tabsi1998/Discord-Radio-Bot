@@ -118,6 +118,19 @@ test("start.sh renders every template through the render script, stop.sh stops t
   assert.match(startSh, /scripts\/render-systemd-unit\.sh/);
   assert.match(startSh, /"\$PUBLIC_BACKEND" = "fastapi" \]; then\s+template="\$UNIT_TEMPLATE_DIR\/omnifm-backend-fastapi\.service"/,
     "OMNIFM_PUBLIC_BACKEND=fastapi renders the Uvicorn unit under the same name");
+  // #284: the key is checked while the running version stays; the secrets
+  // are sealed once nothing reads them; a rollback opens them first.
+  const checkAt = startSh.indexOf("node scripts/database.mjs check-secrets");
+  const stopAt = startSh.indexOf('"$ROOT/stop.sh" || true');
+  const sealAt = startSh.indexOf("node scripts/database.mjs encrypt-secrets");
+  assert.ok(checkAt > 0 && checkAt < stopAt && stopAt < sealAt, "check before the stop, sealing after it");
+  const updateSh = fs.readFileSync(path.join(repoRoot, "update.sh"), "utf8");
+  const openAt = updateSh.indexOf("node scripts/database.mjs decrypt-secrets");
+  assert.ok(openAt > 0 && openAt < updateSh.indexOf('git -C "$ROOT" reset --hard "$from"'),
+    "a rollback to a version before #284 gets the secrets in plain text first");
+  // FastAPI, the way back until #291, reads only plain secrets: with it they are opened, not sealed.
+  const fastapiAt = startSh.indexOf('if [ "$PUBLIC_BACKEND" = "fastapi" ]; then\n  if SEAL_OUTPUT="$(cd "$ROOT" && node scripts/database.mjs decrypt-secrets');
+  assert.ok(fastapiAt > stopAt && fastapiAt < sealAt, "OMNIFM_PUBLIC_BACKEND=fastapi opens the secrets instead of sealing them");
   assert.match(stopSh, /for unit in "\$UNIT_PREFIX-bot" "\$UNIT_PREFIX-frontend" "\$UNIT_PREFIX-backend"/);
   assert.ok(startSh.includes("MONGO_WAIT_SECONDS"), "start.sh waits for MongoDB before the preflight");
   assert.doesNotMatch(startSh, /Type=oneshot/, "the oneshot stack unit is gone");
