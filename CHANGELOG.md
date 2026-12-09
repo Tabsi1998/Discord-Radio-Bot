@@ -8,6 +8,13 @@ steht in `scripts/release.mjs`.
 
 ## Unveröffentlicht
 
+### Neu
+
+- **Lautstärke in der Discord Activity:** Wer im Sprachkanal ist, stellt in
+  der OmniFM-Activity die Lautstärke des Bots, der dort spielt, mit einem
+  Regler. Es gilt dieselbe `/perm`-Regel wie für `/setvolume`; ein Bot in
+  einem anderen Kanal bleibt unberührt. (#631, Teil 2 von #308)
+
 ### Behoben
 
 - **DNS-Zeitgrenze für ausgehende Abrufe:** Eine hängende Namensauflösung
