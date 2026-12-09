@@ -33,11 +33,45 @@ BACKEND_PORT="${BACKEND_PORT:-8001}"
 mkdir -p "$RUN_DIR" "$LOG_DIR"
 
 DEPLOY_STARTED=0
+SECRETS_SEALED=0
+# #284: the commit the running code replaced, from update.sh's history. The
+# first update runs an update.sh from before #284, which records nothing when
+# the start fails; git pull's ORIG_HEAD is then recorded here once, because a
+# retry's git pull overwrites ORIG_HEAD and --rollback reads only the history.
+previous_rev() {
+  local history="$ROOT/.update-backups/update-history.log" head orig from
+  head="$(git -C "$ROOT" rev-parse -q --verify HEAD 2>/dev/null)" || return 1
+  from="$(awk -v cur="$head" '$3 == cur && $2 != $3 && $4 != "rollback" { found = $2 } END { print found }' "$history" 2>/dev/null || true)"
+  if [ -z "$from" ]; then
+    orig="$(git -C "$ROOT" rev-parse -q --verify ORIG_HEAD 2>/dev/null)" || return 1
+    if [ "$orig" = "$head" ] || ! git -C "$ROOT" merge-base --is-ancestor "$orig" "$head" 2>/dev/null; then
+      return 1
+    fi
+    mkdir -p "$(dirname "$history")"
+    printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$orig" "$head" >> "$history"
+    from="$orig"
+  fi
+  printf '%s\n' "$from"
+}
 cleanup_failed_start() {
-  local code=$?
+  local code=$? from
   if [ "$code" -ne 0 ] && [ "$DEPLOY_STARTED" -eq 1 ]; then
     printf "\033[1;31m[error]\033[0m Start fehlgeschlagen; räume teilweise gestartete Prozesse auf.\n" >&2
     "$ROOT/stop.sh" >/dev/null 2>&1 || true
+    # #284: this run sealed plain secrets. The version before it (an update.sh
+    # from before #284 records no way back yet) reads only plain ones, so they
+    # are opened again; the next start seals them anew.
+    if [ "$SECRETS_SEALED" -eq 1 ]; then
+      if ( cd "$ROOT" && node scripts/database.mjs decrypt-secrets ) >&2; then
+        if from="$(previous_rev)"; then
+          printf "\033[1;31m[error]\033[0m Geheimnisse wieder im Klartext. Zurueck auf den vorigen Stand %s: ./update.sh --rollback (oder git reset --hard %s && ./start.sh)\n" "${from:0:7}" "$from" >&2
+        else
+          printf "\033[1;31m[error]\033[0m Geheimnisse wieder im Klartext. Kam dieser Start aus ./update.sh, nennt git reflog den vorigen Stand; zurueck mit: git reset --hard <Stand> && ./start.sh\n" >&2
+        fi
+      else
+        printf "\033[1;31m[error]\033[0m Geheimnisse bleiben verschluesselt; vor einem Rueckweg auf eine Version vor #284 erst node scripts/database.mjs decrypt-secrets ausfuehren.\n" >&2
+      fi
+    fi
   fi
   return "$code"
 }
@@ -347,6 +381,13 @@ log "Prüfe FastAPI-Import vor dem Umschalten..."
 ( cd "$ROOT/backend" && "$VENV/bin/python" -c "import server as app; assert app.mongo_is_reachable(), 'MongoDB nicht erreichbar'" ) \
   || die "FastAPI-Preflight fehlgeschlagen; laufende Version bleibt aktiv."
 
+# #284: the owner console's secrets are sealed with OMNIFM_TOKEN_KEY. A key
+# that no longer opens them would start the bots without tokens, so the
+# deployment stops here, while the running version stays.
+log "Prüfe den Schlüssel der Geheimnisse (OMNIFM_TOKEN_KEY)..."
+( cd "$ROOT" && node scripts/database.mjs check-secrets ) \
+  || die "Die Geheimnisse in MongoDB passen nicht zum Schlüssel in backend/.env; laufende Version bleibt aktiv."
+
 log "Prüfe DB-gesteuerte Discord-Konfiguration vor dem Umschalten..."
 set +e
 ( cd "$ROOT" && DRY_RUN=1 node src/entrypoints/from-owner-config.mjs >"$LOG_DIR/bot-preflight.log" 2>&1 )
@@ -448,6 +489,28 @@ MIGRATION_OUTPUT="$(bash "$ROOT/scripts/migrate-runtime-data.sh" "$ROOT")" \
 if [ -n "$MIGRATION_OUTPUT" ]; then
   log "Laufzeitdateien ziehen nach runtime-data/ um:"
   printf '%s\n' "$MIGRATION_OUTPUT" | sed 's/^/  /'
+fi
+
+# #284: plain secrets of the owner console are sealed now, while no OmniFM
+# process reads them. A failure leaves them as they are: the new version
+# reads plain ones too, and the next start tries again. FastAPI, the way back
+# until #291 (OMNIFM_PUBLIC_BACKEND=fastapi), reads only plain ones: then they
+# are opened instead, and the Node bot reads them plain as well.
+if [ "$PUBLIC_BACKEND" = "fastapi" ]; then
+  if SEAL_OUTPUT="$(cd "$ROOT" && node scripts/database.mjs decrypt-secrets 2>&1)"; then
+    [ -z "$SEAL_OUTPUT" ] || log "$SEAL_OUTPUT"
+  else
+    # Everything is stopped already; going on beats leaving OmniFM down.
+    warn "FastAPI braucht die Geheimnisse im Klartext, das Entschluesseln schlug fehl (node scripts/database.mjs decrypt-secrets von Hand wiederholen): $SEAL_OUTPUT"
+  fi
+elif SEAL_OUTPUT="$(cd "$ROOT" && node scripts/database.mjs encrypt-secrets 2>&1)"; then
+  # Output means something was sealed; a failed start opens it again (cleanup_failed_start).
+  if [ -n "$SEAL_OUTPUT" ]; then
+    SECRETS_SEALED=1
+    log "$SEAL_OUTPUT"
+  fi
+else
+  warn "Geheimnisse bleiben vorerst unverschlüsselt: $SEAL_OUTPUT"
 fi
 
 port_is_open() {
