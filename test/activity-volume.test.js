@@ -103,10 +103,9 @@ test("no session, a wrong value, the wrong channel or a blocked role change noth
 
   assert.equal((await call("POST", "/api/activity/volume", { body, runtimes: [commander(), playing] })).status, 401);
   assert.equal((await call("GET", "/api/activity/volume", { headers: auth })).status, 405);
-  for (const volume of [-1, 101, 12.5, "50", null]) {
-    const bad = await call("POST", "/api/activity/volume", { headers: auth, runtimes: [commander(), playing], body: { ...body, volume } });
-    assert.equal(bad.status, 400, `volume ${volume}`);
-  }
+  const wrong = [-1, 101, 12.5, "50", null];
+  const answers = await Promise.all(wrong.map((volume) => call("POST", "/api/activity/volume", { headers: auth, runtimes: [commander(), playing], body: { ...body, volume } })));
+  assert.deepEqual(answers.map((answer) => answer.status), wrong.map(() => 400));
   assert.equal((await call("POST", "/api/activity/volume", { headers: auth, runtimes: [commander(), playing], body: { ...body, channelId: "x" } })).status, 400);
   const away = await call("POST", "/api/activity/volume", { headers: auth, runtimes: [commander({ userChannel: ELSEWHERE }), playing], body });
   assert.equal(away.status, 403);
